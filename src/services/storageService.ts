@@ -2,8 +2,17 @@ import type { Track } from '../types/music';
 
 const LIKED_STORAGE_KEY = 'bitchord_liked_tracks';
 const RECENT_STORAGE_KEY = 'bitchord_recent_tracks';
+const PLAY_COUNTS_STORAGE_KEY = 'bitchord_play_counts';
 const PLAYLISTS_STORAGE_KEY = 'bitchord_playlists';
 export const IMPORTED_PLAYLISTS_STORAGE_KEY = 'bitchord_imported_playlists';
+
+export const PLAY_COUNTS_UPDATED_EVENT = 'bitchord_play_counts_updated';
+
+export interface PlayCountEntry {
+  track: Track;
+  count: number;
+  lastPlayedAt: number;
+}
 
 export interface ImportedPlaylist {
   id: string;
@@ -83,6 +92,67 @@ export function getRecentTracks(): Track[] {
   }
 }
 
+export function getPlayCounts(): PlayCountEntry[] {
+  try {
+    const raw = localStorage.getItem(PLAY_COUNTS_STORAGE_KEY);
+    const parsed: PlayCountEntry[] = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((entry) => isValidStoredTrack(entry?.track) && typeof entry.count === 'number')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function incrementPlayCount(track: Track): void {
+  if (!isValidStoredTrack(track)) return;
+  try {
+    const entries = getPlayCounts();
+    const existingIdx = entries.findIndex((e) => e.track.id === track.id);
+    if (existingIdx >= 0) {
+      entries[existingIdx] = {
+        track,
+        count: entries[existingIdx].count + 1,
+        lastPlayedAt: Date.now(),
+      };
+    } else {
+      entries.unshift({
+        track,
+        count: 1,
+        lastPlayedAt: Date.now(),
+      });
+    }
+    const capped = entries
+      .sort((a, b) => b.count - a.count || b.lastPlayedAt - a.lastPlayedAt)
+      .slice(0, 100);
+    localStorage.setItem(PLAY_COUNTS_STORAGE_KEY, JSON.stringify(capped));
+    window.dispatchEvent(new Event(PLAY_COUNTS_UPDATED_EVENT));
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function getRankedPlayHistory(): PlayCountEntry[] {
+  const counts = getPlayCounts();
+  const seenIds = new Set(counts.map((e) => e.track.id));
+  const recents = getRecentTracks();
+  const merged = [...counts];
+
+  // Include any legacy recent tracks not yet in play counts as 1 play
+  recents.forEach((track, idx) => {
+    if (!seenIds.has(track.id)) {
+      seenIds.add(track.id);
+      merged.push({
+        track,
+        count: 1,
+        lastPlayedAt: Date.now() - idx * 1000,
+      });
+    }
+  });
+
+  return merged.sort((a, b) => b.count - a.count || b.lastPlayedAt - a.lastPlayedAt);
+}
+
 export function addRecentTrack(track: Track): void {
   if (!isValidStoredTrack(track)) return;
   try {
@@ -91,6 +161,7 @@ export function addRecentTrack(track: Track): void {
     // Keep top 30
     const trimmed = recents.slice(0, 30);
     localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(trimmed));
+    incrementPlayCount(track);
     window.dispatchEvent(new Event('bitchord_recents_updated'));
   } catch {
     // Ignore storage quota
@@ -189,10 +260,50 @@ export function saveImportedPlaylist(playlist: ImportedPlaylist): void {
   }
 }
 
+export function deleteUserPlaylist(playlistId: string): void {
+  try {
+    const remaining = getUserPlaylists().filter((p) => p.id !== playlistId);
+    localStorage.setItem(PLAYLISTS_STORAGE_KEY, JSON.stringify(remaining));
+    window.dispatchEvent(new Event('bitchord_playlists_updated'));
+  } catch {
+    // ignore
+  }
+}
+
 export function deleteImportedPlaylist(playlistId: string): void {
   try {
-    const remaining = getImportedPlaylists().filter((p) => p.id !== playlistId);
+    const imported = getImportedPlaylists();
+    const target = imported.find((p) => p.id === playlistId || p.sourceId === playlistId);
+    const sourceId = target?.sourceId || playlistId.replace(/^(spotify_|youtube_)/, '');
+
+    const remaining = imported.filter(
+      (p) => p.id !== playlistId && p.sourceId !== playlistId && p.sourceId !== sourceId
+    );
     localStorage.setItem(IMPORTED_PLAYLISTS_STORAGE_KEY, JSON.stringify(remaining));
+
+    // Also remove from mirrored Spotify / YouTube cached playlist lists
+    try {
+      const rawSp = localStorage.getItem('bitchord_spotify_playlists');
+      if (rawSp) {
+        const spList = JSON.parse(rawSp);
+        const filteredSp = spList.filter((p: any) => p.id !== playlistId && p.id !== sourceId);
+        localStorage.setItem('bitchord_spotify_playlists', JSON.stringify(filteredSp));
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
+      const rawYt = localStorage.getItem('bitchord_youtube_playlists');
+      if (rawYt) {
+        const ytList = JSON.parse(rawYt);
+        const filteredYt = ytList.filter((p: any) => p.id !== playlistId && p.id !== sourceId);
+        localStorage.setItem('bitchord_youtube_playlists', JSON.stringify(filteredYt));
+      }
+    } catch {
+      // ignore
+    }
+
     window.dispatchEvent(new Event('bitchord_playlists_updated'));
   } catch {
     // ignore

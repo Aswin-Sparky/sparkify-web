@@ -26,6 +26,7 @@ import { LibraryView } from '../views/LibraryView';
 import { SettingsView } from '../views/SettingsView';
 import { PlaylistDetailView, type PlaylistDetailData } from '../views/PlaylistDetailView';
 import { LikeButton } from '../common/LikeButton';
+import { TrackOptionsMenu } from '../common/TrackOptionsMenu';
 
 export type SelectedPlaylist = PlaylistDetailData;
 
@@ -34,6 +35,7 @@ interface MainViewProps {
   isPlaying: boolean;
   onPlayTrack: (track: Track, allTracks?: Track[], index?: number) => void;
   onPlayPlaylistTrack?: (track: Track, allTracks: Track[], index: number) => void;
+  onAddToQueue?: (track: Track | Track[]) => void;
   onTogglePlay: () => void;
   activeTab: 'home' | 'search' | 'library' | 'settings';
   searchQuery: string;
@@ -139,6 +141,7 @@ export const MainView: React.FC<MainViewProps> = ({
   isPlaying,
   onPlayTrack,
   onPlayPlaylistTrack,
+  onAddToQueue,
   onTogglePlay,
   activeTab,
   searchQuery,
@@ -195,6 +198,7 @@ export const MainView: React.FC<MainViewProps> = ({
                 onPlayTrack(track);
               }
             }}
+            onAddToQueue={onAddToQueue}
             onTogglePlay={onTogglePlay}
             onBack={() => onClearSelectedPlaylist?.()}
           />
@@ -468,12 +472,13 @@ export const MainView: React.FC<MainViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-end gap-3 text-right text-xs text-spotify-subdued tabular-nums shrink-0">
-                          <LikeButton track={track} size="sm" />
+                        <div className="flex items-center justify-end gap-2 sm:gap-3 text-right text-xs text-spotify-subdued tabular-nums shrink-0">
+                          <LikeButton track={track} size="sm" className="hidden md:grid" />
                           <span className="w-10 text-right">
                             {Math.floor(track.durationSec / 60)}:
                             {(track.durationSec % 60).toString().padStart(2, '0')}
                           </span>
+                          <TrackOptionsMenu track={track} onAddToQueue={onAddToQueue} />
                         </div>
                       </div>
                     );

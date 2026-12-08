@@ -10,17 +10,20 @@ import {
   DownloadCloud,
   Download,
   MoreVertical,
-  Layers,
   Search,
   List,
+  BarChart3,
 } from 'lucide-react';
 import type { Track } from '../../types/music';
 import {
   getRecentTracks,
+  getRankedPlayHistory,
+  PLAY_COUNTS_UPDATED_EVENT,
   getUserPlaylists as getLocalPlaylists,
   createPlaylist,
   getImportedPlaylists,
   type UserPlaylist,
+  type PlayCountEntry,
 } from '../../services/storageService';
 import {
   isSpotifyAuthenticated,
@@ -58,14 +61,14 @@ export interface LibraryViewProps {
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
-  tracks: initialTracks,
   onPlayTrack,
   currentTrackId,
   onSelectPlaylist,
 }) => {
   const { likedTracks } = useLikedSongs();
-  const [tab, setTab] = useState<'liked' | 'recents' | 'playlists' | 'all'>('liked');
+  const [tab, setTab] = useState<'liked' | 'recents' | 'playlists' | 'history'>('liked');
   const [recentTracks, setRecentTracks] = useState<Track[]>([]);
+  const [rankedHistory, setRankedHistory] = useState<PlayCountEntry[]>([]);
   const [playlists, setPlaylists] = useState<UserPlaylist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -89,6 +92,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const loadLocalData = () => {
     setRecentTracks(getRecentTracks());
+    setRankedHistory(getRankedPlayHistory());
     setPlaylists(getLocalPlaylists());
 
     // Load cached Spotify playlists
@@ -139,16 +143,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     loadLocalData();
     syncProviderPlaylists();
 
-    const onRecentsChange = () => setRecentTracks(getRecentTracks());
-    const onPlaylistsChange = () => setPlaylists(getLocalPlaylists());
+    const onRecentsChange = () => {
+      setRecentTracks(getRecentTracks());
+      setRankedHistory(getRankedPlayHistory());
+    };
+    const onPlayCountsChange = () => setRankedHistory(getRankedPlayHistory());
+    const onPlaylistsChange = () => loadLocalData();
 
     window.addEventListener('bitchord_recents_updated', onRecentsChange);
+    window.addEventListener(PLAY_COUNTS_UPDATED_EVENT, onPlayCountsChange);
     window.addEventListener('bitchord_playlists_updated', onPlaylistsChange);
     window.addEventListener(SPOTIFY_AUTH_UPDATED_EVENT, syncProviderPlaylists);
     window.addEventListener(YOUTUBE_AUTH_UPDATED_EVENT, syncProviderPlaylists);
 
     return () => {
       window.removeEventListener('bitchord_recents_updated', onRecentsChange);
+      window.removeEventListener(PLAY_COUNTS_UPDATED_EVENT, onPlayCountsChange);
       window.removeEventListener('bitchord_playlists_updated', onPlaylistsChange);
       window.removeEventListener(SPOTIFY_AUTH_UPDATED_EVENT, syncProviderPlaylists);
       window.removeEventListener(YOUTUBE_AUTH_UPDATED_EVENT, syncProviderPlaylists);
@@ -316,11 +326,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ? likedTracks
       : tab === 'recents'
       ? recentTracks
+      : tab === 'history'
+      ? rankedHistory.map((e) => e.track)
       : tab === 'playlists' && selectedPlaylistTracks
       ? selectedPlaylistTracks.tracks
       : tab === 'playlists' && selectedLocalPlaylist
       ? selectedLocalPlaylist.tracks
-      : initialTracks;
+      : [];
+
+  const filteredRankedHistory = libraryFilterText.trim()
+    ? rankedHistory.filter(
+        (entry) =>
+          entry.track.title.toLowerCase().includes(libraryFilterText.toLowerCase()) ||
+          entry.track.artists.some((a) =>
+            a.name.toLowerCase().includes(libraryFilterText.toLowerCase())
+          )
+      )
+    : rankedHistory;
 
   const filteredDisplayedTracks = libraryFilterText.trim()
     ? displayedTracks.filter(
@@ -431,18 +453,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <button
           type="button"
           onClick={() => {
-            setTab('all');
+            setTab('history');
             setSelectedPlaylistId(null);
             setSelectedPlaylistTracks(null);
           }}
           className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all shrink-0 active:scale-95 ${
-            tab === 'all'
+            tab === 'history'
               ? 'bg-[#1ED760] text-black shadow-sm'
               : 'bg-[#1e1e20] border border-white/[0.08] text-white/90 hover:bg-[#2a2a2d]'
           }`}
         >
-          <Layers className="size-3.5" />
-          <span>Catalog</span>
+          <BarChart3 className="size-3.5" />
+          <span>History</span>
         </button>
       </div>
 
@@ -508,16 +530,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       </div>
 
-      {/* 3. IMPORTED PLAYLISTS SHELF (Spotify & YouTube) */}
-      {(spotifyPlaylists.length > 0 || youtubePlaylists.length > 0) && (
+      {/* 3. PLAYLISTS SHELF (Local, Added, Spotify & YouTube) */}
+      {(playlists.length > 0 || spotifyPlaylists.length > 0 || youtubePlaylists.length > 0) && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold text-white uppercase tracking-wider">
-                Imported Playlists
+                Playlists
               </h2>
               <span className="text-xs text-spotify-subdued font-normal">
-                ({spotifyPlaylists.length + youtubePlaylists.length})
+                ({playlists.length + spotifyPlaylists.length + youtubePlaylists.length})
               </span>
             </div>
 
@@ -537,6 +559,68 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+            {/* Local / Normal Playlists (no provider tag) */}
+            {playlists.map((pl) => (
+              <div
+                key={`local-pl-${pl.id}`}
+                onClick={() => {
+                  if (onSelectPlaylist) {
+                    onSelectPlaylist({
+                      id: pl.id,
+                      title: pl.name,
+                      coverUrl: pl.tracks[0]?.artworkUrl,
+                      tracks: pl.tracks,
+                      owner: 'You',
+                    });
+                  } else {
+                    setTab('playlists');
+                    setSelectedPlaylistId(pl.id);
+                    setSelectedPlaylistTracks(null);
+                  }
+                }}
+                className="group relative p-3 rounded-xl bg-[#181818] hover:bg-[#282828] border border-white/5 hover:border-white/10 cursor-pointer transition-all flex flex-col gap-2.5"
+              >
+                <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-[#242424] shadow-md">
+                  {pl.tracks[0]?.artworkUrl ? (
+                    <img
+                      src={pl.tracks[0].artworkUrl}
+                      alt={pl.name}
+                      className="size-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src =
+                          'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80';
+                      }}
+                    />
+                  ) : (
+                    <div className="size-full grid place-items-center text-spotify-subdued">
+                      <Music className="size-10" />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (pl.tracks.length > 0) {
+                        onPlayTrack(pl.tracks[0]);
+                      }
+                    }}
+                    className="absolute bottom-2 right-2 grid size-10 place-items-center rounded-full bg-spotify-green text-black shadow-xl opacity-0 group-hover:opacity-100 sm:translate-y-2 group-hover:translate-y-0 transition-all duration-200 hover:scale-105"
+                    title={`Play ${pl.name}`}
+                  >
+                    <Play className="size-5 fill-current ml-0.5 text-black" />
+                  </button>
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-bold text-white truncate group-hover:text-spotify-green transition-colors">
+                    {pl.name}
+                  </h4>
+                  <p className="text-[11px] text-spotify-subdued mt-0.5 truncate">
+                    {pl.tracks.length} {pl.tracks.length === 1 ? 'song' : 'songs'} • Playlist
+                  </p>
+                </div>
+              </div>
+            ))}
+
             {/* Spotify Playlists */}
             {spotifyPlaylists.map((pl) => {
               const isLoadingThis = loadingPlaylistId === pl.id;
@@ -683,7 +767,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </form>
       )}
 
-      {/* Track List Section */}
+      {/* Track List Section (hidden when on Playlists tab with no inline playlist selected) */}
+      {(tab !== 'playlists' || selectedLocalPlaylist || selectedPlaylistTracks) && (
       <div>
         <div className="flex items-center justify-between pb-3 text-white px-1">
           <div className="flex items-center gap-1.5 text-[17px]">
@@ -692,9 +777,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 ? 'Liked Songs'
                 : tab === 'recents'
                 ? 'Recently Played'
-                : tab === 'playlists' && selectedLocalPlaylist
-                ? selectedLocalPlaylist.name
-                : 'All Tracks'}
+                : tab === 'history'
+                ? 'Listening History'
+                : selectedPlaylistTracks
+                ? selectedPlaylistTracks.title
+                : selectedLocalPlaylist?.name || 'Playlist'}
             </span>
             <span className="text-white/55 font-normal">({filteredDisplayedTracks.length})</span>
           </div>
@@ -772,12 +859,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     Click the heart icon in the player or track list to add songs here.
                   </p>
                 </>
-              ) : tab === 'recents' ? (
+              ) : tab === 'recents' || tab === 'history' ? (
                 <>
                   <Clock className="size-11 mb-3 stroke-[1.75] text-white/40" />
                   <p className="text-[16px] font-bold text-white">No listening history</p>
                   <p className="text-[12.5px] text-white/55 mt-1 max-w-xs">
-                    Songs you play for more than 10 seconds will automatically appear here.
+                    {tab === 'history'
+                      ? 'Play songs to see your #1, #2, #3 most-listened rankings and play counts here.'
+                      : 'Songs you play for more than 10 seconds will automatically appear here.'}
                   </p>
                 </>
               ) : (
@@ -795,6 +884,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div className="divide-y divide-white/5 mt-2 rounded-2xl bg-[#161618] border border-white/[0.08] overflow-hidden">
             {filteredDisplayedTracks.map((track, idx) => {
               const isCurrent = track.id === currentTrackId;
+              const historyEntry = tab === 'history' ? filteredRankedHistory[idx] : null;
+              const rank = idx + 1;
               return (
                 <div
                   key={`${track.id}-${idx}`}
@@ -804,8 +895,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0 pr-2 flex-1">
-                    <span className="w-5 text-center text-xs text-spotify-subdued">
-                      {idx + 1}
+                    <span
+                      className={`w-6 text-center text-xs font-bold tabular-nums shrink-0 ${
+                        tab === 'history' && rank === 1
+                          ? 'text-amber-400'
+                          : tab === 'history' && rank === 2
+                          ? 'text-zinc-200'
+                          : tab === 'history' && rank === 3
+                          ? 'text-amber-600'
+                          : 'font-normal text-spotify-subdued'
+                      }`}
+                    >
+                      {tab === 'history' ? `#${rank}` : rank}
                     </span>
                     <img
                       src={track.artworkUrl}
@@ -843,7 +944,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
-                    <LikeButton track={track} size="sm" showOnHoverOnly />
+                    {historyEntry && (
+                      <span className="rounded-full bg-white/[0.08] border border-white/[0.08] px-2 py-0.5 text-[11px] font-semibold text-spotify-green tabular-nums">
+                        {historyEntry.count} {historyEntry.count === 1 ? 'play' : 'plays'}
+                      </span>
+                    )}
+                    <LikeButton track={track} size="sm" />
 
                     <span className="text-xs text-spotify-subdued tabular-nums">
                       {Math.floor(track.durationSec / 60)}:
@@ -864,6 +970,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* URL-Based Playlist Import Modal */}
       <ImportModal

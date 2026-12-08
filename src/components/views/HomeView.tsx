@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { Track } from '../../types/music';
 import { useLikedSongs } from '../../hooks/useLikedSongs';
-import { usePlayHistory, getTopGenreOrSeed } from '../../hooks/usePlayHistory';
+import { usePlayHistory } from '../../hooks/usePlayHistory';
 import { getSimilarTracks } from '../../services/musicService';
 import {
   searchJioSaavn,
@@ -33,8 +33,14 @@ import {
 import {
   getUserPlaylists as getLocalPlaylists,
   getImportedPlaylists,
+  getSearchHistory,
+  SEARCH_HISTORY_UPDATED_EVENT,
+  createPlaylist,
+  addTrackToPlaylist,
+  deleteUserPlaylist,
   type UserPlaylist,
   type ImportedPlaylist,
+  type SearchHistoryItem,
 } from '../../services/storageService';
 import type { SpotifyPlaylist } from '../../types/spotify';
 import type { YouTubePlaylist } from '../../types/youtube';
@@ -56,6 +62,9 @@ export interface HomeViewProps {
   }) => void;
 }
 
+// Keep Recommended Songs constant for the current page session; only refresh on page reload
+let cachedSessionRecommendations: Track[] | null = null;
+
 function getGreeting(): string {
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning';
@@ -71,7 +80,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onTogglePlay,
   onSelectPlaylist,
 }) => {
-  const { likedTracks, isLiked, toggleLike } = useLikedSongs();
+  const { likedTracks, toggleLike } = useLikedSongs();
   const { recentlyPlayed } = usePlayHistory();
   const [mobileCategory, setMobileCategory] = useState<'all' | 'music' | 'podcasts' | 'audiobooks'>('all');
   const desktopCarouselRef = useRef<HTMLDivElement | null>(null);
@@ -107,8 +116,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   // Unified Playlists State
   const [, setSpotifyPlaylists] = useState<SpotifyPlaylist[]>([]);
   const [, setYouTubePlaylists] = useState<YouTubePlaylist[]>([]);
-  const [, setLocalPlaylists] = useState<UserPlaylist[]>([]);
-  const [, setImportedList] = useState<ImportedPlaylist[]>([]);
+  const [localPlaylists, setLocalPlaylists] = useState<UserPlaylist[]>([]);
+  const [importedList, setImportedList] = useState<ImportedPlaylist[]>([]);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() =>
+    getSearchHistory()
+  );
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   // Content Rows State
@@ -118,8 +130,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [newReleases, setNewReleases] = useState<Track[]>([]);
   const [, setIsLoadingNewReleases] = useState(true);
 
-  const [madeForYou, setMadeForYou] = useState<Track[]>([]);
-  const [isLoadingMadeForYou, setIsLoadingMadeForYou] = useState(true);
+  const [madeForYou, setMadeForYou] = useState<Track[]>(() => cachedSessionRecommendations || []);
+  const [isLoadingMadeForYou, setIsLoadingMadeForYou] = useState(() => !cachedSessionRecommendations);
   const [, setSeedTrack] = useState<Track | null>(null);
 
   // Load stored playlists & sync APIs
@@ -185,14 +197,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
     };
 
+    const onSearchHistoryChange = () => setSearchHistory(getSearchHistory());
+
     window.addEventListener(SPOTIFY_AUTH_UPDATED_EVENT, onSpotifyAuth);
     window.addEventListener(YOUTUBE_AUTH_UPDATED_EVENT, onYouTubeAuth);
     window.addEventListener('bitchord_playlists_updated', onPlaylistsChange);
+    window.addEventListener(SEARCH_HISTORY_UPDATED_EVENT, onSearchHistoryChange);
 
     return () => {
       window.removeEventListener(SPOTIFY_AUTH_UPDATED_EVENT, onSpotifyAuth);
       window.removeEventListener(YOUTUBE_AUTH_UPDATED_EVENT, onYouTubeAuth);
       window.removeEventListener('bitchord_playlists_updated', onPlaylistsChange);
+      window.removeEventListener(SEARCH_HISTORY_UPDATED_EVENT, onSearchHistoryChange);
     };
   }, []);
 
@@ -258,24 +274,143 @@ export const HomeView: React.FC<HomeViewProps> = ({
     };
   }, []);
 
-  // Row 4: Made for You (Personalized YouTube Recs -> Algorithmic Seed -> Global Top 50)
-  // Track with useRef and empty dependency array [] to prevent re-renders when songs are played or liked
-  const recommendationsLoadedRef = useRef(false);
+  // Row 4: Made for You (Computed once per page load from listening history, search history & liked songs)
+  const recommendationsFetchedRef = useRef(Boolean(cachedSessionRecommendations));
+
+  const searchHistoryTracks = useMemo(
+    () => searchHistory.map((item) => item.track).filter((t): t is Track => Boolean(t?.id)),
+    [searchHistory]
+  );
+
+  const searchHistoryQueries = useMemo(() => {
+    const seen = new Set<string>();
+    const queries: string[] = [];
+    for (const item of searchHistory) {
+      const q = item.query.trim();
+      const norm = q.toLowerCase();
+      if (q.length >= 2 && !seen.has(norm)) {
+        seen.add(norm);
+        queries.push(q);
+      }
+      if (queries.length >= 2) break;
+    }
+    return queries;
+  }, [searchHistory]);
+
+  const recommendationSeeds = useMemo(() => {
+    const combined = [...recentlyPlayed, ...searchHistoryTracks, ...likedTracks];
+    const seeds: Track[] = [];
+    const seenIds = new Set<string>();
+    const seenArtists = new Set<string>();
+
+    // First pass: pick up to 3 tracks from distinct primary artists for diverse recommendations
+    for (const track of combined) {
+      if (!track?.id || seenIds.has(track.id)) continue;
+      const artistKey = (track.artists[0]?.name || '').trim().toLowerCase();
+      if (artistKey && seenArtists.has(artistKey)) continue;
+      seenIds.add(track.id);
+      if (artistKey) seenArtists.add(artistKey);
+      seeds.push(track);
+      if (seeds.length >= 3) break;
+    }
+
+    // Second pass: if fewer than 3 seeds, fill from remaining recent/searched/liked tracks
+    if (seeds.length < 3) {
+      for (const track of combined) {
+        if (!track?.id || seenIds.has(track.id)) continue;
+        seenIds.add(track.id);
+        seeds.push(track);
+        if (seeds.length >= 3) break;
+      }
+    }
+
+    return seeds;
+  }, [recentlyPlayed, searchHistoryTracks, likedTracks]);
 
   useEffect(() => {
-    if (recommendationsLoadedRef.current) return;
+    if (cachedSessionRecommendations && cachedSessionRecommendations.length > 0) {
+      setMadeForYou(cachedSessionRecommendations);
+      setIsLoadingMadeForYou(false);
+      return;
+    }
+    if (recommendationsFetchedRef.current) return;
+    recommendationsFetchedRef.current = true;
 
     let active = true;
     setIsLoadingMadeForYou(true);
 
     const loadRecommendations = async () => {
-      // 1. If YouTube account is connected, prioritize personalized YouTube Music recommendations
+      // 1. Prioritize user's actual listening behavior, search history & liked songs
+      if (recommendationSeeds.length > 0 || searchHistoryQueries.length > 0) {
+        if (active && recommendationSeeds[0]) setSeedTrack(recommendationSeeds[0]);
+        try {
+          const [seedResults, queryResults] = await Promise.all([
+            Promise.allSettled(recommendationSeeds.map((seed) => getSimilarTracks(seed))),
+            Promise.allSettled(searchHistoryQueries.map((q) => searchJioSaavn(q, 1, 8))),
+          ]);
+
+          const seedLists = seedResults
+            .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === 'fulfilled')
+            .map((r) => r.value || [])
+            .filter((arr) => arr.length > 0);
+
+          const queryLists = queryResults
+            .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === 'fulfilled')
+            .map((r) => r.value || [])
+            .filter((arr) => arr.length > 0);
+
+          const lists = [...seedLists, ...queryLists];
+
+          if (lists.length > 0) {
+            // Interleave results across seeds & search queries, deduplicate, and cap per-artist repetition
+            const seedIds = new Set(recommendationSeeds.map((s) => s.id));
+            const seenIds = new Set<string>();
+            const seenTitles = new Set<string>();
+            const artistCounts = new Map<string, number>();
+            const blended: Track[] = [];
+            const maxLen = Math.max(...lists.map((l) => l.length));
+
+            for (let i = 0; i < maxLen && blended.length < 25; i++) {
+              for (const list of lists) {
+                const candidate = list[i];
+                if (!candidate || !candidate.id || seedIds.has(candidate.id)) continue;
+                if (seenIds.has(candidate.id)) continue;
+
+                const normTitle = `${candidate.title.toLowerCase().trim()}::${(candidate.artists[0]?.name || '').toLowerCase().trim()}`;
+                if (seenTitles.has(normTitle)) continue;
+
+                const artistKey = (candidate.artists[0]?.name || 'unknown').toLowerCase().trim();
+                const currentArtistCount = artistCounts.get(artistKey) || 0;
+                if (currentArtistCount >= 3) continue;
+
+                seenIds.add(candidate.id);
+                seenTitles.add(normTitle);
+                artistCounts.set(artistKey, currentArtistCount + 1);
+                blended.push(candidate);
+
+                if (blended.length >= 25) break;
+              }
+            }
+
+            if (active && blended.length > 0) {
+              cachedSessionRecommendations = blended;
+              setMadeForYou(blended);
+              setIsLoadingMadeForYou(false);
+              return;
+            }
+          }
+        } catch (err) {
+          console.warn('Personalized seed recommendations failed:', err);
+        }
+      }
+
+      // 2. Cold-start fallback: YouTube recommendations if authenticated
       if (isYouTubeAuthenticated()) {
         try {
           const ytRecs = await getYouTubeUserRecommendations();
           if (active && ytRecs && ytRecs.length > 0) {
+            cachedSessionRecommendations = ytRecs;
             setMadeForYou(ytRecs);
-            recommendationsLoadedRef.current = true;
             setIsLoadingMadeForYou(false);
             return;
           }
@@ -284,30 +419,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         }
       }
 
-      // 2. Fallback: Seeded algorithmic recommendations from play history / liked tracks
-      const seed = getTopGenreOrSeed(recentlyPlayed, likedTracks);
-      if (active) setSeedTrack(seed);
-
-      if (seed) {
-        try {
-          const tracks = await getSimilarTracks(seed);
-          if (active && tracks && tracks.length > 0) {
-            setMadeForYou(tracks);
-            recommendationsLoadedRef.current = true;
-            setIsLoadingMadeForYou(false);
-            return;
-          }
-        } catch (err) {
-          console.warn('getSimilarTracks error, falling back to top charts:', err);
-        }
-      }
-
-      // 3. Fallback: Global Top 50 from JioSaavn
+      // 3. Final fallback: Global Top 50 from JioSaavn
       try {
         const fallback = await searchJioSaavn('Global Top 50', 1, 15);
         if (active && fallback && fallback.length > 0) {
+          cachedSessionRecommendations = fallback;
           setMadeForYou(fallback);
-          recommendationsLoadedRef.current = true;
         }
       } catch (err) {
         console.warn('Global Top 50 fallback error:', err);
@@ -360,6 +477,94 @@ export const HomeView: React.FC<HomeViewProps> = ({
         : [newReleases[0], madeForYou[3], trendingTracks[0]];
     return candidates.find(isValidHomeTrack) || null;
   }, [mobileCategory, newReleases, madeForYou, trendingTracks]);
+
+  const recommendedPlaylistTracks = useMemo(() => {
+    if (isLoadingMadeForYou && madeForYou.length === 0) {
+      return [];
+    }
+    const pool = madeForYou.length >= 8 ? madeForYou : [...madeForYou, ...trendingTracks];
+    const seen = new Set<string>();
+    const list: Track[] = [];
+    for (const t of pool) {
+      if (!isValidHomeTrack(t)) continue;
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        list.push(t);
+      }
+      if (list.length >= 20) break;
+    }
+    return list;
+  }, [isLoadingMadeForYou, madeForYou, trendingTracks]);
+
+  const savedRecommendedPlaylist = useMemo(
+    () => localPlaylists.find((p) => p.name === 'Recommended Songs for You'),
+    [localPlaylists]
+  );
+  const isRecommendedSaved = Boolean(savedRecommendedPlaylist);
+
+  const isRecommendedPlaying =
+    Boolean(currentTrackId) &&
+    isPlaying &&
+    recommendedPlaylistTracks.some((t) => t.id === currentTrackId);
+
+  const recommendedSubtitle = useMemo(() => {
+    const artists = Array.from(
+      new Set(
+        recommendedPlaylistTracks
+          .map((t) => t.artists[0]?.name)
+          .filter((name): name is string => Boolean(name))
+      )
+    ).slice(0, 3);
+    return artists.length > 0
+      ? artists.join(', ')
+      : 'Based on your listening behavior';
+  }, [recommendedPlaylistTracks]);
+
+  const handleOpenImportedPlaylist = (pl: ImportedPlaylist) => {
+    if (!onSelectPlaylist) return;
+    onSelectPlaylist({
+      id: pl.id,
+      title: pl.title,
+      subtitle: pl.description,
+      coverUrl: pl.coverUrl,
+      owner: pl.owner || (pl.provider === 'youtube' ? 'YouTube' : 'Spotify'),
+      tracks: pl.tracks,
+    });
+  };
+
+  const handleOpenRecommendedPlaylist = () => {
+    if (recommendedPlaylistTracks.length === 0) return;
+    onSelectPlaylist?.({
+      id: savedRecommendedPlaylist?.id || 'recommended-for-you',
+      title: 'Recommended Songs for You',
+      subtitle: 'Created automatically from your listening behavior',
+      coverUrl: recommendedPlaylistTracks[0]?.artworkUrl,
+      owner: 'Made for you',
+      tracks: recommendedPlaylistTracks,
+    });
+  };
+
+  const handlePlayRecommendedPlaylist = () => {
+    if (recommendedPlaylistTracks.length === 0) return;
+    const isActive = recommendedPlaylistTracks.some((t) => t.id === currentTrackId);
+    if (isActive && onTogglePlay) {
+      onTogglePlay();
+    } else {
+      handlePlayRowSong(recommendedPlaylistTracks[0], recommendedPlaylistTracks, 0);
+    }
+  };
+
+  const handleToggleSaveRecommended = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (savedRecommendedPlaylist) {
+      deleteUserPlaylist(savedRecommendedPlaylist.id);
+    } else if (recommendedPlaylistTracks.length > 0) {
+      const created = createPlaylist('Recommended Songs for You');
+      for (const t of recommendedPlaylistTracks) {
+        addTrackToPlaylist(created.id, t);
+      }
+    }
+  };
 
   const mobileStartListeningTracks = useMemo(() => {
     const pool =
@@ -484,7 +689,68 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             </div>
 
-            {/* 2nd Box onwards: History & Pick up */}
+            {/* Imported Playlists (right after Liked Songs) */}
+            {importedList.map((pl) => {
+              const isPlaylistPlaying =
+                Boolean(currentTrackId) &&
+                isPlaying &&
+                pl.tracks.some((t) => t.id === currentTrackId);
+
+              return (
+                <div
+                  key={`mob-imported-${pl.id}`}
+                  onClick={() => handleOpenImportedPlaylist(pl)}
+                  className="w-[136px] shrink-0 snap-start flex flex-col cursor-pointer active:scale-[0.98] transition-transform"
+                >
+                  <div className="relative size-[136px] rounded-[10px] overflow-hidden bg-zinc-900 shadow-md">
+                    <img
+                      src={pl.coverUrl}
+                      alt={pl.title}
+                      loading="lazy"
+                      className="size-full object-cover"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src =
+                          'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500';
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (pl.tracks.length === 0) return;
+                        if (pl.tracks.some((t) => t.id === currentTrackId) && onTogglePlay) {
+                          onTogglePlay();
+                        } else {
+                          handlePlayRowSong(pl.tracks[0], pl.tracks, 0);
+                        }
+                      }}
+                      className="absolute bottom-2 right-2 grid size-9 place-items-center rounded-full bg-black/65 backdrop-blur-md text-white border border-white/10 shadow-lg"
+                      aria-label={isPlaylistPlaying ? `Pause ${pl.title}` : `Play ${pl.title}`}
+                    >
+                      {isPlaylistPlaying ? (
+                        <Pause className="size-4 fill-white" />
+                      ) : (
+                        <Play className="size-4 fill-white ml-0.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="mt-2 min-w-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <p className="truncate text-[13.5px] font-semibold leading-tight text-white">
+                        {pl.title}
+                      </p>
+                    </div>
+                    <p className="truncate text-[12.5px] text-white/55 leading-tight mt-0.5">
+                      {pl.tracks.length} {pl.tracks.length === 1 ? 'song' : 'songs'}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Continue History & Pick up */}
             {isLoadingMadeForYou && isLoadingTrending && mobilePickUpTracks.length === 0 ? (
               Array.from({ length: 3 }).map((_, i) => (
                 <div key={`mob-skel-${i}`} className="w-[136px] shrink-0 flex flex-col gap-2 animate-pulse">
@@ -572,27 +838,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </section>
 
-        {/* 3. Featured Card: "The next episode awaits" */}
-        {mobileFeaturedTrack && (
+        {/* 3. Featured Card: "Recommended Songs for You" */}
+        {isLoadingMadeForYou && recommendedPlaylistTracks.length === 0 ? (
           <section className="flex flex-col">
             <h2 className="text-[18px] font-bold text-white tracking-tight mb-3">
-              The next episode awaits
+              Recommended Songs for You
+            </h2>
+            <div className="rounded-2xl bg-[#1a1a1c]/90 border border-white/[0.06] p-3.5 flex gap-3.5 items-stretch shadow-lg animate-pulse">
+              <div className="size-[114px] rounded-xl bg-white/10 shrink-0" />
+              <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+                <div className="space-y-2">
+                  <div className="h-3 w-28 rounded bg-white/10" />
+                  <div className="h-4 w-44 rounded bg-white/15" />
+                  <div className="h-3 w-36 rounded bg-white/10" />
+                </div>
+                <div className="flex items-center justify-between mt-3">
+                  <div className="flex items-center gap-2">
+                    <div className="size-9 rounded-full bg-white/10" />
+                    <div className="size-9 rounded-full bg-white/10" />
+                  </div>
+                  <div className="h-9 w-20 rounded-full bg-white/15" />
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : recommendedPlaylistTracks.length > 0 && (
+          <section className="flex flex-col">
+            <h2 className="text-[18px] font-bold text-white tracking-tight mb-3">
+              Recommended Songs for You
             </h2>
 
             <div
-              onClick={() => {
-                const isCurrent = mobileFeaturedTrack.id === currentTrackId;
-                if (isCurrent && onTogglePlay) {
-                  onTogglePlay();
-                } else {
-                  onPlayTrack(mobileFeaturedTrack);
-                }
-              }}
+              onClick={handleOpenRecommendedPlaylist}
               className="rounded-2xl bg-[#1a1a1c]/90 border border-white/[0.06] p-3.5 flex gap-3.5 items-stretch cursor-pointer active:bg-[#222225] transition-colors shadow-lg"
             >
               <img
-                src={mobileFeaturedTrack.artworkUrl}
-                alt={mobileFeaturedTrack.title}
+                src={recommendedPlaylistTracks[0].artworkUrl}
+                alt="Recommended Songs for You"
                 className="size-[114px] rounded-xl object-cover shrink-0 bg-zinc-800 shadow-md"
                 onError={(e) => {
                   (e.target as HTMLImageElement).src =
@@ -603,13 +885,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
                 <div className="min-w-0">
                   <p className="text-[11.5px] text-white/55 font-normal leading-none">
-                    {mobileCategory === 'podcasts' ? 'Episode' : 'Featured'}
+                    Made for you • {recommendedPlaylistTracks.length} songs
                   </p>
                   <h3 className="text-[16px] font-bold text-white truncate mt-1 leading-tight">
-                    {mobileFeaturedTrack.title}
+                    Recommended Songs for You
                   </h3>
                   <p className="text-[13px] text-white/55 truncate mt-0.5 leading-snug">
-                    {mobileFeaturedTrack.artists.map((a) => a.name).join(', ')}
+                    {recommendedSubtitle}
                   </p>
                 </div>
 
@@ -617,18 +899,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleLike(mobileFeaturedTrack);
-                      }}
+                      onClick={handleToggleSaveRecommended}
                       className={`grid size-9 place-items-center rounded-full transition-colors ${
-                        isLiked(mobileFeaturedTrack.id)
+                        isRecommendedSaved
                           ? 'bg-[#1ED760]/20 text-[#1ED760]'
                           : 'bg-white/[0.1] text-white hover:bg-white/[0.16]'
                       }`}
-                      aria-label="Save track"
+                      aria-label={
+                        isRecommendedSaved
+                          ? 'Saved to Playlists'
+                          : 'Add Recommended Songs for You to Playlists'
+                      }
+                      title={
+                        isRecommendedSaved
+                          ? 'Saved to Playlists'
+                          : 'Add to Playlists'
+                      }
                     >
-                      {isLiked(mobileFeaturedTrack.id) ? (
+                      {isRecommendedSaved ? (
                         <Check className="size-4 stroke-[2.5]" />
                       ) : (
                         <Plus className="size-4.5" />
@@ -638,10 +926,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onPlayTrack(mobileFeaturedTrack);
+                        handleOpenRecommendedPlaylist();
                       }}
                       className="grid size-9 place-items-center rounded-full bg-white/[0.1] text-white hover:bg-white/[0.16] transition-colors"
-                      aria-label="More options"
+                      aria-label="Open playlist"
                     >
                       <MoreHorizontal className="size-4.5" />
                     </button>
@@ -651,16 +939,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      const isCurrent = mobileFeaturedTrack.id === currentTrackId;
-                      if (isCurrent && onTogglePlay) {
-                        onTogglePlay();
-                      } else {
-                        onPlayTrack(mobileFeaturedTrack);
-                      }
+                      handlePlayRecommendedPlaylist();
                     }}
                     className="h-9 px-4 rounded-full bg-[#1ED760] hover:bg-[#3be477] text-black font-bold text-[13.5px] flex items-center gap-1.5 shadow-md active:scale-95 transition-all"
                   >
-                    {mobileFeaturedTrack.id === currentTrackId && isPlaying ? (
+                    {isRecommendedPlaying ? (
                       <>
                         <Pause className="size-4 fill-black" />
                         <span>Pause</span>
@@ -852,7 +1135,72 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               </div>
 
-              {/* 2nd Box onwards: History & Pick up */}
+              {/* Imported Playlists (right after Liked Songs) */}
+              {importedList.map((pl) => {
+                const isPlaylistPlaying =
+                  Boolean(currentTrackId) &&
+                  isPlaying &&
+                  pl.tracks.some((t) => t.id === currentTrackId);
+
+                return (
+                  <div
+                    key={`desk-imported-${pl.id}`}
+                    onClick={() => handleOpenImportedPlaylist(pl)}
+                    className="group w-[156px] xl:w-[168px] shrink-0 snap-start flex flex-col cursor-pointer"
+                  >
+                    <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-zinc-900 shadow-lg">
+                      <img
+                        src={pl.coverUrl}
+                        alt={pl.title}
+                        loading="lazy"
+                        className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src =
+                            'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500';
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (pl.tracks.length === 0) return;
+                          if (pl.tracks.some((t) => t.id === currentTrackId) && onTogglePlay) {
+                            onTogglePlay();
+                          } else {
+                            handlePlayRowSong(pl.tracks[0], pl.tracks, 0);
+                          }
+                        }}
+                        className={`absolute bottom-2.5 right-2.5 grid size-10 place-items-center rounded-full bg-black/70 backdrop-blur-md text-white border border-white/10 shadow-xl transition-all hover:scale-105 ${
+                          isPlaylistPlaying
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                        aria-label={isPlaylistPlaying ? `Pause ${pl.title}` : `Play ${pl.title}`}
+                      >
+                        {isPlaylistPlaying ? (
+                          <Pause className="size-4 fill-white" />
+                        ) : (
+                          <Play className="size-4 fill-white ml-0.5" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="mt-2.5 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <p className="truncate text-[14px] font-semibold leading-tight text-white">
+                          {pl.title}
+                        </p>
+                      </div>
+                      <p className="truncate text-[12.5px] text-white/55 leading-tight mt-0.5">
+                        {pl.tracks.length} {pl.tracks.length === 1 ? 'song' : 'songs'}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Continue History & Pick up */}
               {isLoadingMadeForYou && isLoadingTrending && mobilePickUpTracks.length === 0 ? (
                 Array.from({ length: 4 }).map((_, i) => (
                   <div key={`desk-skel-${i}`} className="w-[160px] shrink-0 flex flex-col gap-2.5 animate-pulse">
@@ -955,27 +1303,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </section>
 
-        {/* 3. Featured Card: "The next episode awaits" */}
-        {mobileFeaturedTrack && (
+        {/* 3. Featured Card: "Recommended Songs for You" */}
+        {isLoadingMadeForYou && recommendedPlaylistTracks.length === 0 ? (
+          <section className="flex flex-col">
+            <h2 className="text-[18px] font-bold text-white tracking-tight mb-3">
+              Recommended Songs for You
+            </h2>
+            <div className="rounded-2xl bg-[#1a1a1c]/90 border border-white/[0.06] p-3.5 flex gap-3.5 items-stretch shadow-lg animate-pulse">
+              <div className="size-[114px] rounded-xl bg-white/10 shrink-0" />
+              <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+                <div className="space-y-2">
+                  <div className="h-3 w-28 rounded bg-white/10" />
+                  <div className="h-4 w-44 rounded bg-white/15" />
+                  <div className="h-3 w-36 rounded bg-white/10" />
+                </div>
+                <div className="flex items-center justify-between mt-3">
+                  <div className="flex items-center gap-2">
+                    <div className="size-9 rounded-full bg-white/10" />
+                    <div className="size-9 rounded-full bg-white/10" />
+                  </div>
+                  <div className="h-9 w-20 rounded-full bg-white/15" />
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : recommendedPlaylistTracks.length > 0 && (
           <section className="flex flex-col">
             <h2 className="text-[20px] font-bold text-white tracking-tight mb-3">
-              The next episode awaits
+              Recommended Songs for You
             </h2>
 
             <div
-              onClick={() => {
-                const isCurrent = mobileFeaturedTrack.id === currentTrackId;
-                if (isCurrent && onTogglePlay) {
-                  onTogglePlay();
-                } else {
-                  onPlayTrack(mobileFeaturedTrack);
-                }
-              }}
+              onClick={handleOpenRecommendedPlaylist}
               className="rounded-2xl bg-[#1a1a1c]/90 hover:bg-[#222225] border border-white/[0.06] p-4 flex gap-4 items-center cursor-pointer transition-colors shadow-lg"
             >
               <img
-                src={mobileFeaturedTrack.artworkUrl}
-                alt={mobileFeaturedTrack.title}
+                src={recommendedPlaylistTracks[0].artworkUrl}
+                alt="Recommended Songs for You"
                 className="size-[116px] rounded-xl object-cover shrink-0 bg-zinc-800 shadow-md"
                 onError={(e) => {
                   (e.target as HTMLImageElement).src =
@@ -986,13 +1350,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div className="flex-1 min-w-0 flex flex-col justify-between h-[110px] py-0.5">
                 <div className="min-w-0">
                   <p className="text-[12px] text-white/55 font-normal leading-none">
-                    {mobileCategory === 'podcasts' ? 'Episode' : 'Featured'}
+                    Made for you • {recommendedPlaylistTracks.length} songs
                   </p>
                   <h3 className="text-[18px] font-bold text-white truncate mt-1 leading-tight">
-                    {mobileFeaturedTrack.title}
+                    Recommended Songs for You
                   </h3>
                   <p className="text-[13.5px] text-white/55 truncate mt-0.5 leading-snug">
-                    {mobileFeaturedTrack.artists.map((a) => a.name).join(', ')}
+                    {recommendedSubtitle}
                   </p>
                 </div>
 
@@ -1000,18 +1364,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleLike(mobileFeaturedTrack);
-                      }}
+                      onClick={handleToggleSaveRecommended}
                       className={`grid size-9 place-items-center rounded-full transition-colors ${
-                        isLiked(mobileFeaturedTrack.id)
+                        isRecommendedSaved
                           ? 'bg-[#1ED760]/20 text-[#1ED760]'
                           : 'bg-white/[0.1] text-white hover:bg-white/[0.18]'
                       }`}
-                      aria-label="Save track"
+                      aria-label={
+                        isRecommendedSaved
+                          ? 'Saved to Playlists'
+                          : 'Add Recommended Songs for You to Playlists'
+                      }
+                      title={
+                        isRecommendedSaved
+                          ? 'Saved to Playlists'
+                          : 'Add to Playlists'
+                      }
                     >
-                      {isLiked(mobileFeaturedTrack.id) ? (
+                      {isRecommendedSaved ? (
                         <Check className="size-4 stroke-[2.5]" />
                       ) : (
                         <Plus className="size-4.5" />
@@ -1021,10 +1391,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onPlayTrack(mobileFeaturedTrack);
+                        handleOpenRecommendedPlaylist();
                       }}
                       className="grid size-9 place-items-center rounded-full bg-white/[0.1] text-white hover:bg-white/[0.18] transition-colors"
-                      aria-label="More options"
+                      aria-label="Open playlist"
                     >
                       <MoreHorizontal className="size-4.5" />
                     </button>
@@ -1034,16 +1404,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      const isCurrent = mobileFeaturedTrack.id === currentTrackId;
-                      if (isCurrent && onTogglePlay) {
-                        onTogglePlay();
-                      } else {
-                        onPlayTrack(mobileFeaturedTrack);
-                      }
+                      handlePlayRecommendedPlaylist();
                     }}
                     className="h-9 px-5 rounded-full bg-[#1ED760] hover:bg-[#3be477] text-black font-bold text-[13.5px] flex items-center gap-1.5 shadow-md active:scale-95 transition-all"
                   >
-                    {mobileFeaturedTrack.id === currentTrackId && isPlaying ? (
+                    {isRecommendedPlaying ? (
                       <>
                         <Pause className="size-4 fill-black" />
                         <span>Pause</span>

@@ -266,6 +266,7 @@ export const AppContent: React.FC = () => {
         currentTrack={player.currentTrack}
         isPlaying={player.status === 'playing'}
         onPlayTrack={handlePlayTrack}
+        onAddToQueue={player.addToQueue}
         onTogglePlay={player.togglePlay}
         activeTab={activeTab}
         searchQuery={searchQuery}
