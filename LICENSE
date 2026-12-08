@@ -1,6 +1,6 @@
-MIT License
+MIT License (with Mandatory Attribution)
 
-Copyright (c) 2026 Aswin Sparky
+Copyright (c) 2026 Aswin Sparky (https://github.com/Aswin-Sparky)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -9,8 +9,20 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. MANDATORY ATTRIBUTION & CREDITS:
+   The above copyright notice, this permission notice, and explicit visible
+   credit to the original author — Aswin Sparky (https://github.com/Aswin-Sparky) —
+   MUST be preserved and prominently displayed in all copies, forks,
+   deployments, derivative works, UI/Settings credits, and documentation
+   (such as README files) of the Software.
+
+2. ENFORCEMENT & TAKEDOWN NOTICE:
+   Failure to provide clear and visible credit to Aswin Sparky, or any
+   attempt to remove, obscure, or misrepresent authorship of this Software,
+   immediately terminates all rights granted under this License. In the event
+   of non-compliance, the copyright holder reserves the right to pursue full
+   legal remedies and file immediate takedown requests (including DMCA /
+   platform takedowns) against any infringing repository, fork, or deployment.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
