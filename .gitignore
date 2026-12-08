@@ -1,0 +1,41 @@
+# Dependencies & Lockfiles
+node_modules/
+package-lock.json
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+*.local
+
+# Build Outputs & Caches
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+coverage/
+
+# Logs & Runtime (PM2 / Node)
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+.pm2/
+*.pid
+*.seed
+*.pid.lock
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
