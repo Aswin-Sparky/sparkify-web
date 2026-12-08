@@ -59,7 +59,11 @@ export const AppContent: React.FC = () => {
     const handleNavigate = (e: Event) => {
       const customEvent = e as CustomEvent<MobileNavTab>;
       if (customEvent.detail) {
+        setSelectedPlaylist(null);
         setActiveTab(customEvent.detail);
+        if (customEvent.detail === 'home') {
+          setSearchQuery('');
+        }
       }
     };
     window.addEventListener('navigate_tab', handleNavigate);
@@ -205,11 +209,19 @@ export const AppContent: React.FC = () => {
     });
   };
 
+  const handleSelectTab = (tab: MobileNavTab) => {
+    setSelectedPlaylist(null);
+    setActiveTab(tab);
+    if (tab === 'home') {
+      setSearchQuery('');
+    }
+  };
+
   const effectiveLeftWidth = isLeftCollapsed ? 72 : leftSidebarWidth;
 
   return (
     <div
-      className="relative flex flex-col h-screen w-screen overflow-hidden bg-black text-white select-none md:grid md:grid-rows-[56px_1fr_auto] lg:grid-rows-[56px_1fr] md:p-2 md:gap-2"
+      className="relative flex flex-col h-screen supports-[height:100dvh]:h-dvh w-full overflow-hidden bg-black text-white select-none md:grid md:grid-rows-[56px_1fr_auto] lg:grid-rows-[56px_1fr] md:p-2 md:gap-2"
       style={{
         gridTemplateAreas: `
           "top-bar top-bar top-bar"
@@ -224,9 +236,14 @@ export const AppContent: React.FC = () => {
       {/* 1. Spotify Top Bar (Desktop Only) */}
       <TopBar
         query={searchQuery}
-        onQueryChange={setSearchQuery}
+        onQueryChange={(q) => {
+          setSearchQuery(q);
+          if (q.trim()) {
+            setSelectedPlaylist(null);
+          }
+        }}
         activeTab={activeTab === 'search' ? 'search' : activeTab === 'settings' ? 'settings' : 'home'}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={handleSelectTab}
         isRightSidebarOpen={isRightSidebarOpen}
         onToggleRightSidebar={() => setIsRightSidebarOpen((prev) => !prev)}
       />
@@ -241,10 +258,7 @@ export const AppContent: React.FC = () => {
         isCollapsed={isLeftCollapsed}
         onToggleCollapse={() => setIsLeftCollapsed((prev) => !prev)}
         activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === 'home') setSearchQuery('');
-        }}
+        onSelectTab={handleSelectTab}
       />
 
       {/* 3. Main View - Takes full width on mobile */}
@@ -331,10 +345,7 @@ export const AppContent: React.FC = () => {
       {/* 6. Mobile Bottom Navigation Bar (Hidden on desktop md: and up) */}
       <MobileNav
         activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === 'home') setSearchQuery('');
-        }}
+        onSelectTab={handleSelectTab}
       />
 
       {/* Immersive Mobile & Full Screen Now Playing Modal (1:1 with iOS Spotify) */}
@@ -376,7 +387,7 @@ export const AppContent: React.FC = () => {
         <UnifiedCallback
           onComplete={(targetTab = 'settings') => {
             setIsProcessingAuth(false);
-            setActiveTab(targetTab);
+            handleSelectTab(targetTab);
           }}
         />
       )}
